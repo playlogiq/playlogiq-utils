@@ -103,9 +103,10 @@ class AppIntegrityCheckInstance extends Model
     }
 
     /**
-     * Close the row with its verdict and, for anything but a pass, what explains it:
-     * VerificationReport::failureRecord() for a mismatch, unverifiable() for a run that
-     * could not reach one.
+     * Close the row with its verdict and what explains it. A run that reached a verdict
+     * carries inventory_version and manifest_sha256, plus failureRecord() for a mismatch
+     * and results_not_stored when IntegrityRunStore::store() could not write its record.
+     * unverifiable() is for a run that could not reach a verdict.
      *
      * @param array<string, mixed>|null $details
      */

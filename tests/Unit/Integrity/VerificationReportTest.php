@@ -34,6 +34,20 @@ class VerificationReportTest extends TestCase
         );
     }
 
+    public function test_file_results_stay_out_of_the_array_and_the_failure_record(): void
+    {
+        $report = new VerificationReport();
+        $report->fail('files', '1 of 1 covered files do not match the manifest', ['modified' => ['app/A.php']]);
+        $report->addFileResult('app/A.php', 'aaa', 'bbb', VerificationReport::FILE_MODIFIED);
+
+        $this->assertSame(
+            [['path' => 'app/A.php', 'expected' => 'aaa', 'actual' => 'bbb', 'status' => VerificationReport::FILE_MODIFIED]],
+            $report->fileResults()
+        );
+        $this->assertStringNotContainsString('bbb', (string) json_encode($report->toArray()));
+        $this->assertStringNotContainsString('bbb', (string) json_encode($report->failureRecord()));
+    }
+
     public function test_the_failure_record_caps_paths_but_keeps_the_full_count(): void
     {
         $paths = [];

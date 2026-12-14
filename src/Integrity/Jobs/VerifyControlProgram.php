@@ -9,6 +9,7 @@ use PlaylogiqUtils\Integrity\Models\AppIntegrityCheck;
 use PlaylogiqUtils\Integrity\Models\AppIntegrityCheckInstance;
 use PlaylogiqUtils\Integrity\CriticalComponentsInventory;
 use PlaylogiqUtils\Integrity\HostIdentity;
+use PlaylogiqUtils\Integrity\IntegrityRunStore;
 use PlaylogiqUtils\Integrity\ManifestVerifier;
 use PlaylogiqUtils\Integrity\Contracts\SignificantEvents;
 use PlaylogiqUtils\Integrity\VerificationReport;
@@ -184,7 +185,13 @@ class VerifyControlProgram extends BaseJob implements ShouldQueue, ShouldBeUniqu
         $report->meta('host', $host->describe());
 
         if ($report->passed()) {
-            $this->closeCheck(AppIntegrityCheckInstance::RESULT_PASSED);
+            // The record is written first so the row is closed once, with everything it needs.
+            // A store problem only adds results_not_stored; it never changes the verdict.
+            $stored = $this->storeResults(AppIntegrityCheckInstance::RESULT_PASSED, $report);
+            $this->closeCheck(
+                AppIntegrityCheckInstance::RESULT_PASSED,
+                array_merge(IntegrityRunStore::details($report), $stored)
+            );
 
             Log::info(sprintf(
                 'VerifyControlProgram [GLI-33 §2.3]: verified — host=%s release=%s inventory=%s files=%s manifest=%s',
@@ -198,7 +205,12 @@ class VerifyControlProgram extends BaseJob implements ShouldQueue, ShouldBeUniqu
             return;
         }
 
-        $this->closeCheck(AppIntegrityCheckInstance::RESULT_FAILED, $report->failureRecord());
+        $stored = $this->storeResults(AppIntegrityCheckInstance::RESULT_FAILED, $report);
+        $this->closeCheck(AppIntegrityCheckInstance::RESULT_FAILED, array_merge(
+            $report->failureRecord(),
+            IntegrityRunStore::details($report),
+            $stored
+        ));
 
         app(SignificantEvents::class)->controlProgramFailed(
             false,
@@ -306,6 +318,38 @@ class VerifyControlProgram extends BaseJob implements ShouldQueue, ShouldBeUniqu
                 'VerifyControlProgram [GLI-33 §2.3]: could not record the result of this run — error='
                 . $e->getMessage()
             );
+        }
+    }
+
+    /**
+     * Writes this run's per-file results to the integrity store and returns what the row's
+     * details gain. Without a row there is nothing to key the object on. Never throws: it
+     * runs before the row is closed and before the significant event of a failed run.
+     *
+     * @return array<string, string>
+     */
+    private function storeResults(int $result, VerificationReport $report): array
+    {
+        if ($this->instance === null) {
+            return [];
+        }
+
+        try {
+            return IntegrityRunStore::fromConfig()->store(
+                $this->instance,
+                AppIntegrityCheck::TRIGGERS[$this->trigger] ?? IntegrityRunStore::UNKNOWN_TRIGGER,
+                AppIntegrityCheckInstance::RESULTS[$result],
+                $report
+            );
+        } catch (Throwable $e) {
+            Log::critical(IntegrityRunStore::LOG_RESULTS_NOT_STORED, [
+                'host'            => $report->metadata()['host'] ?? (string) $this->instance->instance_id,
+                'check_id'        => (int) $this->instance->app_integrity_check_id,
+                'instance_row_id' => (int) $this->instance->id,
+                'error'           => $e->getMessage(),
+            ]);
+
+            return [IntegrityRunStore::RESULTS_NOT_STORED => $e->getMessage()];
         }
     }
 

@@ -1,0 +1,238 @@
+<?php
+
+declare(strict_types=1);
+
+namespace PlaylogiqUtils\Tests\Unit\Integrity;
+
+use Illuminate\Container\Container;
+use Illuminate\Filesystem\FilesystemManager;
+use Illuminate\Support\Arr;
+use Illuminate\Support\Facades\Facade;
+use PHPUnit\Framework\TestCase;
+use PlaylogiqUtils\Integrity\ImmutableObjectStore;
+use PlaylogiqUtils\Integrity\IntegrityRunStore;
+use PlaylogiqUtils\Integrity\Models\AppIntegrityCheckInstance;
+use PlaylogiqUtils\Integrity\VerificationReport;
+
+/**
+ * The per-run record of every file's expected and actual hash, in the write-once store.
+ *
+ * A bare container with config, log and a local disk standing in for the bucket: no
+ * database, no S3, no Testbench. store() must not touch the row, so none is needed.
+ */
+class IntegrityRunStoreTest extends TestCase
+{
+    private const DISK = 'integrity_store';
+
+    /** @var string */
+    private $root;
+
+    /** @var array<int, array{level: string, message: string, context: array}> */
+    public $logged = [];
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        $this->root = sys_get_temp_dir() . '/integrity-runs-' . bin2hex(random_bytes(6));
+
+        $container = new Container();
+        Container::setInstance($container);
+        Facade::setFacadeApplication($container);
+
+        $container->instance('config', new class {
+            /** @var array<string, mixed> */
+            public $items = [];
+
+            public function get($key, $default = null)
+            {
+                return Arr::get($this->items, $key, $default);
+            }
+        });
+
+        $test = $this;
+        $container->instance('log', new class ($test) {
+            private $test;
+
+            public function __construct($test)
+            {
+                $this->test = $test;
+            }
+
+            public function __call($method, $arguments)
+            {
+                $this->test->logged[] = ['level' => $method, 'message' => $arguments[0], 'context' => $arguments[1] ?? []];
+            }
+        });
+
+        $filesystem = new FilesystemManager($container);
+        $filesystem->set(self::DISK, $filesystem->createLocalDriver(['root' => $this->root]));
+        $container->instance('filesystem', $filesystem);
+    }
+
+    protected function tearDown(): void
+    {
+        Facade::clearResolvedInstances();
+        Facade::setFacadeApplication(null);
+        Container::setInstance(null);
+
+        if (is_dir($this->root)) {
+            $items = new \RecursiveIteratorIterator(
+                new \RecursiveDirectoryIterator($this->root, \RecursiveDirectoryIterator::SKIP_DOTS),
+                \RecursiveIteratorIterator::CHILD_FIRST
+            );
+
+            foreach ($items as $item) {
+                $item->isDir() ? rmdir($item->getPathname()) : unlink($item->getPathname());
+            }
+
+            rmdir($this->root);
+        }
+
+        parent::tearDown();
+    }
+
+    public function test_the_key_is_the_check_and_the_instance_row(): void
+    {
+        $this->assertSame('integrity_runs/12/345.json', IntegrityRunStore::keyFor(12, 345));
+    }
+
+    public function test_a_record_round_trips_as_canonical_json(): void
+    {
+        $store  = $this->store(true);
+        $record = IntegrityRunStore::record($this->instance(), 'deploy', 'failed', $this->report());
+
+        $key = $store->put($record);
+
+        $this->assertSame('pam/integrity_runs/12/345.json', $key);
+
+        $bytes = (string) file_get_contents($this->root . '/' . $key);
+        $this->assertSame(IntegrityRunStore::canonicalJson($record), $bytes);
+        $this->assertStringEndsWith("}\n", $bytes);
+        $this->assertStringNotContainsString("\n", rtrim($bytes, "\n"));
+        $this->assertStringStartsWith('{"check_id":12,"files":[{"actual":"bbb","expected":"aaa"', $bytes);
+
+        $found = $store->find(12, 345);
+        $this->assertSame(json_decode($bytes, true), $found);
+        $this->assertSame('i-0abc', $found['instance_id']);
+        $this->assertSame('deploy', $found['trigger']);
+        $this->assertSame('failed', $found['result']);
+        $this->assertSame('1.4.0', $found['inventory_version']);
+        $this->assertSame('2.0.0', $found['release_version']);
+        $this->assertSame('feedface', $found['manifest_sha256']);
+        $this->assertMatchesRegularExpression('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/', $found['verified_at']);
+        $this->assertSame(VerificationReport::FILE_EXTRA, $found['files'][1]['status']);
+    }
+
+    public function test_finding_a_run_that_was_never_stored_returns_null(): void
+    {
+        $store = $this->store(true);
+        $store->put(IntegrityRunStore::record($this->instance(), 'deploy', 'passed', $this->report()));
+
+        $this->assertNull($store->find(12, 346));
+        $this->assertNull($store->find(13, 345));
+    }
+
+    public function test_closed_rows_carry_the_inventory_version_and_manifest_digest(): void
+    {
+        $this->assertSame(
+            ['inventory_version' => '1.4.0', 'manifest_sha256' => 'feedface'],
+            IntegrityRunStore::details($this->report())
+        );
+    }
+
+    public function test_a_stored_run_adds_nothing_and_leaves_the_row_alone(): void
+    {
+        $row = $this->instance();
+
+        $this->assertSame([], $this->store(true)->store($row, 'manual', 'failed', $this->report()));
+        $this->assertNotNull($this->store(true)->find(12, 345));
+        $this->assertRowUntouched($row);
+        $this->assertSame([], $this->logged);
+    }
+
+    public function test_an_unconfigured_store_returns_the_flag_as_a_warning_without_a_write(): void
+    {
+        $row    = $this->instance();
+        $report = $this->report();
+
+        $additions = $this->store(false)->store($row, 'manual', 'failed', $report);
+
+        $this->assertSame([IntegrityRunStore::RESULTS_NOT_STORED => IntegrityRunStore::NOT_CONFIGURED], $additions);
+        $this->assertFalse($report->passed());
+        $this->assertDirectoryDoesNotExist($this->root . '/pam');
+        $this->assertRowUntouched($row);
+        $this->assertSame(['warning'], array_column($this->logged, 'level'));
+    }
+
+    public function test_a_configured_store_that_fails_returns_the_flag_as_critical_without_throwing(): void
+    {
+        $row = $this->instance();
+
+        $store = new IntegrityRunStore(new ImmutableObjectStore(['enabled' => true, 'disk' => 'no_such_disk']));
+        $additions = $store->store($row, 'manual', 'failed', $this->report());
+
+        $this->assertSame([IntegrityRunStore::RESULTS_NOT_STORED], array_keys($additions));
+        $this->assertStringContainsString('no_such_disk', $additions[IntegrityRunStore::RESULTS_NOT_STORED]);
+        $this->assertRowUntouched($row);
+        $this->assertSame(['critical'], array_column($this->logged, 'level'));
+        $this->assertSame(
+            ['host' => 'i-0abc (10.0.0.1)', 'check_id' => 12, 'instance_row_id' => 345],
+            Arr::only($this->logged[0]['context'], ['host', 'check_id', 'instance_row_id'])
+        );
+    }
+
+    public function test_a_non_utf8_file_name_does_not_stop_the_record(): void
+    {
+        $report = $this->report();
+        $report->addFileResult("app/Critical/\xff\xfe.php", null, null, VerificationReport::FILE_EXTRA);
+
+        $store = $this->store(true);
+        $store->put(IntegrityRunStore::record($this->instance(), 'deploy', 'failed', $report));
+
+        $this->assertSame("app/Critical/\u{FFFD}\u{FFFD}.php", $store->find(12, 345)['files'][2]['path']);
+    }
+
+    private function store(bool $enabled): IntegrityRunStore
+    {
+        return new IntegrityRunStore(new ImmutableObjectStore([
+            'enabled' => $enabled,
+            'disk'    => self::DISK,
+            'prefix'  => 'pam',
+        ]));
+    }
+
+    private function assertRowUntouched(AppIntegrityCheckInstance $row): void
+    {
+        $this->assertSame([], $row->getDirty());
+        $this->assertSame(['summary' => 'files=failed'], $row->details);
+    }
+
+    private function instance(): AppIntegrityCheckInstance
+    {
+        $instance = new AppIntegrityCheckInstance();
+        $instance->forceFill([
+            'id'                     => 345,
+            'app_integrity_check_id' => 12,
+            'instance_id'            => 'i-0abc',
+            'details'                => ['summary' => 'files=failed'],
+        ]);
+        $instance->syncOriginal();
+
+        return $instance;
+    }
+
+    private function report(): VerificationReport
+    {
+        $report = new VerificationReport();
+        $report->meta('host', 'i-0abc (10.0.0.1)');
+        $report->meta('inventory_version', '1.4.0');
+        $report->meta('release_version', '2.0.0');
+        $report->meta('manifest_sha256', 'feedface');
+        $report->fail('files', '1 of 1 covered files do not match the manifest', ['modified' => ['app/A.php']]);
+        $report->addFileResult('app/A.php', 'aaa', 'bbb', VerificationReport::FILE_MODIFIED);
+        $report->addFileResult('app/B.php', null, null, VerificationReport::FILE_EXTRA);
+
+        return $report;
+    }
+}

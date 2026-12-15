@@ -97,9 +97,14 @@ class IntegrityRunStoreTest extends TestCase
         parent::tearDown();
     }
 
-    public function test_the_key_is_the_check_and_the_instance_row(): void
+    public function test_the_key_is_the_check_the_instance_row_and_the_instance_id(): void
     {
-        $this->assertSame('integrity_runs/12/345.json', IntegrityRunStore::keyFor(12, 345));
+        $this->assertSame('integrity_runs/12/345-i-0abc.json', IntegrityRunStore::keyFor(12, 345, 'i-0abc'));
+    }
+
+    public function test_a_hostname_with_a_slash_or_spaces_stays_one_file_name(): void
+    {
+        $this->assertSame('integrity_runs/12/345-web_01_pam.local.json', IntegrityRunStore::keyFor(12, 345, 'web 01/pam.local'));
     }
 
     public function test_a_record_round_trips_as_canonical_json(): void
@@ -109,7 +114,7 @@ class IntegrityRunStoreTest extends TestCase
 
         $key = $store->put($record);
 
-        $this->assertSame('pam/integrity_runs/12/345.json', $key);
+        $this->assertSame('pam/integrity_runs/12/345-i-0abc.json', $key);
 
         $bytes = (string) file_get_contents($this->root . '/' . $key);
         $this->assertSame(IntegrityRunStore::canonicalJson($record), $bytes);
@@ -117,7 +122,7 @@ class IntegrityRunStoreTest extends TestCase
         $this->assertStringNotContainsString("\n", rtrim($bytes, "\n"));
         $this->assertStringStartsWith('{"check_id":12,"files":[{"actual":"bbb","expected":"aaa"', $bytes);
 
-        $found = $store->find(12, 345);
+        $found = $store->find(12, 345, 'i-0abc');
         $this->assertSame(json_decode($bytes, true), $found);
         $this->assertSame('i-0abc', $found['instance_id']);
         $this->assertSame('deploy', $found['trigger']);
@@ -150,8 +155,9 @@ class IntegrityRunStoreTest extends TestCase
         $store = $this->store(true);
         $store->put(IntegrityRunStore::record($this->instance(), 'deploy', 'passed', $this->report()));
 
-        $this->assertNull($store->find(12, 346));
-        $this->assertNull($store->find(13, 345));
+        $this->assertNull($store->find(12, 346, 'i-0abc'));
+        $this->assertNull($store->find(13, 345, 'i-0abc'));
+        $this->assertNull($store->find(12, 345, 'i-0def'));
     }
 
     public function test_closed_rows_carry_the_inventory_version_and_manifest_digest(): void
@@ -167,7 +173,7 @@ class IntegrityRunStoreTest extends TestCase
         $row = $this->instance();
 
         $this->assertSame([], $this->store(true)->store($row, 'manual', 'failed', $this->report()));
-        $this->assertNotNull($this->store(true)->find(12, 345));
+        $this->assertNotNull($this->store(true)->find(12, 345, 'i-0abc'));
         $this->assertRowUntouched($row);
         $this->assertSame([], $this->logged);
     }
@@ -212,7 +218,7 @@ class IntegrityRunStoreTest extends TestCase
 
         $key = IntegrityRunStore::fromConfig()->put(IntegrityRunStore::record($this->instance(), 'deploy', 'passed', $this->report()));
 
-        $this->assertSame('runs/integrity_runs/12/345.json', $key);
+        $this->assertSame('runs/integrity_runs/12/345-i-0abc.json', $key);
     }
 
     public function test_from_config_falls_back_to_the_shared_store_without_a_run_report_section(): void
@@ -221,7 +227,7 @@ class IntegrityRunStoreTest extends TestCase
 
         $key = IntegrityRunStore::fromConfig()->put(IntegrityRunStore::record($this->instance(), 'deploy', 'passed', $this->report()));
 
-        $this->assertSame('pam/integrity_runs/12/345.json', $key);
+        $this->assertSame('pam/integrity_runs/12/345-i-0abc.json', $key);
     }
 
     public function test_an_unconfigured_run_report_section_is_not_replaced_by_the_shared_store(): void
@@ -251,7 +257,7 @@ class IntegrityRunStoreTest extends TestCase
         $store = $this->store(true);
         $store->put(IntegrityRunStore::record($this->instance(), 'deploy', 'failed', $report));
 
-        $this->assertSame("app/Critical/\u{FFFD}\u{FFFD}.php", $store->find(12, 345)['files'][2]['path']);
+        $this->assertSame("app/Critical/\u{FFFD}\u{FFFD}.php", $store->find(12, 345, 'i-0abc')['files'][2]['path']);
     }
 
     /**

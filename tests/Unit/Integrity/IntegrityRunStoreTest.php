@@ -182,6 +182,40 @@ class IntegrityRunStoreTest extends TestCase
         );
     }
 
+    public function test_from_config_reads_the_run_report_store_section(): void
+    {
+        $this->configure([
+            'store'            => ['enabled' => true, 'disk' => self::DISK, 'prefix' => 'pam'],
+            'run_report_store' => ['enabled' => true, 'disk' => self::DISK, 'prefix' => 'runs'],
+        ]);
+
+        $key = IntegrityRunStore::fromConfig()->put(IntegrityRunStore::record($this->instance(), 'deploy', 'passed', $this->report()));
+
+        $this->assertSame('runs/integrity_runs/12/345.json', $key);
+    }
+
+    public function test_from_config_falls_back_to_the_shared_store_without_a_run_report_section(): void
+    {
+        $this->configure(['store' => ['enabled' => true, 'disk' => self::DISK, 'prefix' => 'pam']]);
+
+        $key = IntegrityRunStore::fromConfig()->put(IntegrityRunStore::record($this->instance(), 'deploy', 'passed', $this->report()));
+
+        $this->assertSame('pam/integrity_runs/12/345.json', $key);
+    }
+
+    public function test_an_unconfigured_run_report_section_is_not_replaced_by_the_shared_store(): void
+    {
+        $this->configure([
+            'store'            => ['enabled' => true, 'disk' => self::DISK, 'prefix' => 'pam'],
+            'run_report_store' => ['enabled' => false, 'disk' => self::DISK, 'prefix' => 'runs'],
+        ]);
+
+        $this->assertFalse(IntegrityRunStore::fromConfig()->isConfigured());
+
+        $this->expectExceptionMessage('Set integrity.run_report_store.enabled to true');
+        ImmutableObjectStore::fromConfig(IntegrityRunStore::CONFIG_SECTION)->keys(IntegrityRunStore::DIRECTORY);
+    }
+
     public function test_a_non_utf8_file_name_does_not_stop_the_record(): void
     {
         $report = $this->report();
@@ -191,6 +225,14 @@ class IntegrityRunStoreTest extends TestCase
         $store->put(IntegrityRunStore::record($this->instance(), 'deploy', 'failed', $report));
 
         $this->assertSame("app/Critical/\u{FFFD}\u{FFFD}.php", $store->find(12, 345)['files'][2]['path']);
+    }
+
+    /**
+     * @param array<string, mixed> $integrity the integrity config sections
+     */
+    private function configure(array $integrity): void
+    {
+        Container::getInstance()->make('config')->items = ['integrity' => $integrity];
     }
 
     private function store(bool $enabled): IntegrityRunStore

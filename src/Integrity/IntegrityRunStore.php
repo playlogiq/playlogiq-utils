@@ -11,7 +11,7 @@ use Throwable;
 
 /**
  * Every integrity run's per-file expected and actual hashes, one object per instance row in
- * the write-once integrity store. The row keeps the verdict; this keeps the evidence behind
+ * the write-once run report store. The row keeps the verdict; this keeps the evidence behind
  * it, where the database account cannot rewrite it.
  *
  * One object per row, keyed by the check and the row id, so the key cannot collide and the
@@ -20,6 +20,9 @@ use Throwable;
 class IntegrityRunStore
 {
     public const DIRECTORY = 'integrity_runs';
+
+    /** The config section of the run report store, a bucket of its own. */
+    public const CONFIG_SECTION = 'integrity.run_report_store';
 
     public const EXTENSION = '.json';
 
@@ -54,7 +57,10 @@ class IntegrityRunStore
 
     public static function fromConfig(): self
     {
-        return new self(ImmutableObjectStore::fromConfig());
+        // Apps that have not added the run report section yet keep writing to the shared store.
+        $section = config(self::CONFIG_SECTION) === null ? ImmutableObjectStore::CONFIG_SECTION : self::CONFIG_SECTION;
+
+        return new self(ImmutableObjectStore::fromConfig($section));
     }
 
     public function isConfigured(): bool

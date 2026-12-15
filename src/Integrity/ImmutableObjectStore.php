@@ -38,6 +38,9 @@ use Throwable;
  */
 class ImmutableObjectStore
 {
+    /** The config section of the default store, which holds the anchor receipts. */
+    public const CONFIG_SECTION = 'integrity.store';
+
     /** @var bool */
     private $enabled;
 
@@ -47,19 +50,24 @@ class ImmutableObjectStore
     /** @var string */
     private $prefix;
 
+    /** @var string */
+    private $section;
+
     /**
-     * @param array<string, mixed> $config the integrity.store section
+     * @param array<string, mixed> $config  a store config section, such as integrity.store
+     * @param string               $section the section's key, named when the store is not configured
      */
-    public function __construct(array $config)
+    public function __construct(array $config, string $section = self::CONFIG_SECTION)
     {
         $this->enabled = (bool) ($config['enabled'] ?? false);
         $this->disk    = trim((string) ($config['disk'] ?? ''));
         $this->prefix  = trim((string) ($config['prefix'] ?? ''), '/');
+        $this->section = $section;
     }
 
-    public static function fromConfig(): self
+    public static function fromConfig(string $section = self::CONFIG_SECTION): self
     {
-        return new self((array) config('integrity.store'));
+        return new self((array) config($section), $section);
     }
 
     /**
@@ -171,7 +179,8 @@ class ImmutableObjectStore
         if (!$this->isConfigured()) {
             throw new RuntimeException(
                 'The integrity store is not configured (' . $this->describe() . '). Set '
-                . 'INTEGRITY_STORE_ENABLED=true and INTEGRITY_STORE_DISK.'
+                . $this->section . '.enabled to true and ' . $this->section . '.disk'
+                . ($this->section === self::CONFIG_SECTION ? ' (INTEGRITY_STORE_ENABLED and INTEGRITY_STORE_DISK).' : '.')
             );
         }
 

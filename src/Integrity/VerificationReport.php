@@ -29,11 +29,22 @@ class VerificationReport
     const RESULT_FAILED  = 'failed';
     const RESULT_SKIPPED = 'skipped';
 
+    /** The status of one file in fileResults(). */
+    const FILE_OK         = 'ok';
+    const FILE_MODIFIED   = 'modified';
+    const FILE_MISSING    = 'missing';
+    const FILE_SYMLINKED  = 'symlinked';
+    const FILE_UNREADABLE = 'unreadable';
+    const FILE_EXTRA      = 'extra';
+
     /** @var array<string, array{result: string, detail: string, items: array<string, string[]>}> */
     private $checks = [];
 
     /** @var array<string, mixed> */
     private $metadata = [];
+
+    /** @var array<int, array{path: string, expected: ?string, actual: ?string, status: string}> */
+    private $fileResults = [];
 
     public function pass(string $check, string $detail = ''): void
     {
@@ -62,6 +73,29 @@ class VerificationReport
     public function meta(string $key, $value): void
     {
         $this->metadata[$key] = $value;
+    }
+
+    /**
+     * One row per file the run looked at, for the per-run record in the integrity store.
+     * Kept out of toArray() and failureRecord() on purpose: with every covered file in it,
+     * it is too large for a log line or a database row.
+     */
+    public function addFileResult(string $path, ?string $expected, ?string $actual, string $status): void
+    {
+        $this->fileResults[] = [
+            'path'     => $path,
+            'expected' => $expected,
+            'actual'   => $actual,
+            'status'   => $status,
+        ];
+    }
+
+    /**
+     * @return array<int, array{path: string, expected: ?string, actual: ?string, status: string}>
+     */
+    public function fileResults(): array
+    {
+        return $this->fileResults;
     }
 
     /**

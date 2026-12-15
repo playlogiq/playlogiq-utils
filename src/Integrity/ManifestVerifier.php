@@ -323,11 +323,13 @@ class ManifestVerifier
             // Before is_file(), which follows the link and would happily hash the target.
             if (is_link($absolute)) {
                 $symlinked[] = (string) $relative;
+                $report->addFileResult((string) $relative, (string) $expected, null, VerificationReport::FILE_SYMLINKED);
                 continue;
             }
 
             if (!is_file($absolute)) {
                 $missing[] = (string) $relative;
+                $report->addFileResult((string) $relative, (string) $expected, null, VerificationReport::FILE_MISSING);
                 continue;
             }
 
@@ -335,12 +337,17 @@ class ManifestVerifier
 
             if ($actual === false) {
                 $unreadable[] = (string) $relative;
+                $report->addFileResult((string) $relative, (string) $expected, null, VerificationReport::FILE_UNREADABLE);
                 continue;
             }
 
             if (!hash_equals((string) $expected, $actual)) {
                 $modified[] = (string) $relative;
+                $report->addFileResult((string) $relative, (string) $expected, $actual, VerificationReport::FILE_MODIFIED);
+                continue;
             }
+
+            $report->addFileResult((string) $relative, (string) $expected, $actual, VerificationReport::FILE_OK);
         }
 
         $items = array_filter([
@@ -404,6 +411,10 @@ class ManifestVerifier
         }
 
         $extra = array_values(array_diff($result['value'], array_keys($files)));
+
+        foreach ($extra as $path) {
+            $report->addFileResult((string) $path, null, null, VerificationReport::FILE_EXTRA);
+        }
 
         if ($extra !== []) {
             $report->fail(

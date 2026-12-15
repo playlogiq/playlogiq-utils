@@ -257,6 +257,46 @@ class CriticalComponentsInventoryTest extends TestCase
         $this->assertSame(['global_removed' => ['disable_a']], $removed->items(ManifestVerifier::CHECK_SETTINGS));
     }
 
+    public function test_the_verifier_records_one_row_per_file_with_its_status(): void
+    {
+        $manifest = (new ManifestBuilder($this->inventory()))->build();
+        $manifestPath = $this->root . '/integrity-manifest.json';
+        file_put_contents($manifestPath, ManifestBuilder::canonicalJson($manifest));
+
+        $this->write('app/Critical/Alpha.php', "<?php // tampered\n");
+        unlink($this->root . '/app/Critical/Beta.php');
+        $this->write('app/Critical/Delta.php', "<?php // dropped in\n");
+
+        $report = (new ManifestVerifier($this->inventory(), $this->root))->verify($manifestPath, null);
+
+        $rows = [];
+        foreach ($report->fileResults() as $row) {
+            $rows[$row['path']] = $row;
+        }
+
+        $this->assertSame(array_merge(array_keys($manifest['files']), ['app/Critical/Delta.php']), array_keys($rows));
+        $this->assertSame(VerificationReport::FILE_MODIFIED, $rows['app/Critical/Alpha.php']['status']);
+        $this->assertSame(hash_file('sha256', $this->root . '/app/Critical/Alpha.php'), $rows['app/Critical/Alpha.php']['actual']);
+        $this->assertSame($manifest['files']['app/Critical/Alpha.php'], $rows['app/Critical/Alpha.php']['expected']);
+        $this->assertSame(
+            ['path' => 'app/Critical/Beta.php', 'expected' => $manifest['files']['app/Critical/Beta.php'], 'actual' => null, 'status' => VerificationReport::FILE_MISSING],
+            $rows['app/Critical/Beta.php']
+        );
+        $this->assertSame(
+            ['path' => 'app/Critical/Delta.php', 'expected' => null, 'actual' => null, 'status' => VerificationReport::FILE_EXTRA],
+            $rows['app/Critical/Delta.php']
+        );
+        $this->assertSame(VerificationReport::FILE_OK, $rows['app/Helpers/utils.php']['status']);
+        $this->assertSame($rows['app/Helpers/utils.php']['expected'], $rows['app/Helpers/utils.php']['actual']);
+
+        // The existing checks still say the same thing.
+        $this->assertSame(
+            ['modified' => ['app/Critical/Alpha.php'], 'missing' => ['app/Critical/Beta.php']],
+            $report->items(ManifestVerifier::CHECK_FILES)
+        );
+        $this->assertSame(['extra' => ['app/Critical/Delta.php']], $report->items(ManifestVerifier::CHECK_EXTRAS));
+    }
+
     public function test_covered_directories_are_normalised_for_extra_file_detection(): void
     {
         // integrity:verify uses these rules to spot files that exist on disk

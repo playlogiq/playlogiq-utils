@@ -8,11 +8,13 @@ use PlaylogiqUtils\Integrity\Models\AppIntegrityCheck;
 use PlaylogiqUtils\Integrity\Models\AppIntegrityCheckInstance;
 use PlaylogiqUtils\Integrity\CriticalComponentsInventory;
 use PlaylogiqUtils\Integrity\HostIdentity;
+use PlaylogiqUtils\Integrity\IntegrityRunStore;
 use PlaylogiqUtils\Integrity\ManifestVerifier;
 use PlaylogiqUtils\Integrity\Contracts\SignificantEvents;
 use PlaylogiqUtils\Integrity\VerificationReport;
 use PlaylogiqUtils\Integrity\VerificationTarget;
 use Illuminate\Console\Command;
+use Illuminate\Support\Facades\Log;
 use Throwable;
 
 /**
@@ -94,13 +96,25 @@ class IntegrityVerify extends Command
             return self::FAILURE;
         }
 
+        // The record is written first so the row is closed once, with everything it needs.
+        // A store problem only adds results_not_stored; it never changes the verdict.
         if ($report->passed()) {
-            $this->closeCheck($check, AppIntegrityCheckInstance::RESULT_PASSED);
+            $stored = $this->storeResults($check, $trigger, AppIntegrityCheckInstance::RESULT_PASSED, $report);
+            $this->closeCheck(
+                $check,
+                AppIntegrityCheckInstance::RESULT_PASSED,
+                array_merge(IntegrityRunStore::details($report), $stored)
+            );
 
             return self::SUCCESS;
         }
 
-        $this->closeCheck($check, AppIntegrityCheckInstance::RESULT_FAILED, $report->failureRecord());
+        $stored = $this->storeResults($check, $trigger, AppIntegrityCheckInstance::RESULT_FAILED, $report);
+        $this->closeCheck($check, AppIntegrityCheckInstance::RESULT_FAILED, array_merge(
+            $report->failureRecord(),
+            IntegrityRunStore::details($report),
+            $stored
+        ));
 
         app(SignificantEvents::class)->controlProgramFailed(
             false,
@@ -128,6 +142,59 @@ class IntegrityVerify extends Command
         } catch (Throwable $e) {
             return null;
         }
+    }
+
+    /**
+     * Writes this run's per-file results to the integrity store and returns what the row's
+     * details gain. Without a row there is nothing to key the object on. Never throws: it
+     * runs before the row is closed and before the significant event of a failed run.
+     *
+     * @return array<string, string>
+     */
+    private function storeResults(
+        ?AppIntegrityCheckInstance $check,
+        int $trigger,
+        int $result,
+        VerificationReport $report
+    ): array {
+        if ($check === null) {
+            return [];
+        }
+
+        try {
+            return IntegrityRunStore::fromConfig()->store(
+                $check,
+                $this->triggerLabel($check, $trigger),
+                AppIntegrityCheckInstance::RESULTS[$result],
+                $report
+            );
+        } catch (Throwable $e) {
+            Log::critical(IntegrityRunStore::LOG_RESULTS_NOT_STORED, [
+                'host'            => $report->metadata()['host'] ?? (string) $check->instance_id,
+                'check_id'        => (int) $check->app_integrity_check_id,
+                'instance_row_id' => (int) $check->id,
+                'error'           => $e->getMessage(),
+            ]);
+
+            return [IntegrityRunStore::RESULTS_NOT_STORED => $e->getMessage()];
+        }
+    }
+
+    /**
+     * The trigger of the check this run reports into, which for a --check run is the fleet
+     * check's, not this command's --trigger. Falls back to --trigger when it cannot be read.
+     */
+    private function triggerLabel(AppIntegrityCheckInstance $check, int $trigger): string
+    {
+        try {
+            if ($check->check !== null) {
+                return $check->check->triggerLabel();
+            }
+        } catch (Throwable $e) {
+            // Best effort, like requester().
+        }
+
+        return AppIntegrityCheck::TRIGGERS[$trigger] ?? IntegrityRunStore::UNKNOWN_TRIGGER;
     }
 
     private function runVerification(): VerificationReport

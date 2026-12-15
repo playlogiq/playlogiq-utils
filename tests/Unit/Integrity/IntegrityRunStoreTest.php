@@ -13,6 +13,8 @@ use PlaylogiqUtils\Integrity\ImmutableObjectStore;
 use PlaylogiqUtils\Integrity\IntegrityRunStore;
 use PlaylogiqUtils\Integrity\Models\AppIntegrityCheckInstance;
 use PlaylogiqUtils\Integrity\VerificationReport;
+use PlaylogiqUtils\Support\BuildInfo;
+use RuntimeException;
 
 /**
  * The per-run record of every file's expected and actual hash, in the write-once store.
@@ -23,6 +25,8 @@ use PlaylogiqUtils\Integrity\VerificationReport;
 class IntegrityRunStoreTest extends TestCase
 {
     private const DISK = 'integrity_store';
+
+    private const BUILD_SHORT = '1a008ece8b';
 
     /** @var string */
     private $root;
@@ -72,6 +76,7 @@ class IntegrityRunStoreTest extends TestCase
 
     protected function tearDown(): void
     {
+        BuildInfo::useBasePath(null);
         Facade::clearResolvedInstances();
         Facade::setFacadeApplication(null);
         Container::setInstance(null);
@@ -92,9 +97,14 @@ class IntegrityRunStoreTest extends TestCase
         parent::tearDown();
     }
 
-    public function test_the_key_is_the_check_and_the_instance_row(): void
+    public function test_the_key_is_the_check_the_instance_row_and_the_instance_id(): void
     {
-        $this->assertSame('integrity_runs/12/345.json', IntegrityRunStore::keyFor(12, 345));
+        $this->assertSame('integrity_runs/12/345-i-0abc.json', IntegrityRunStore::keyFor(12, 345, 'i-0abc'));
+    }
+
+    public function test_a_hostname_with_a_slash_or_spaces_stays_one_file_name(): void
+    {
+        $this->assertSame('integrity_runs/12/345-web_01_pam.local.json', IntegrityRunStore::keyFor(12, 345, 'web 01/pam.local'));
     }
 
     public function test_a_record_round_trips_as_canonical_json(): void
@@ -104,7 +114,7 @@ class IntegrityRunStoreTest extends TestCase
 
         $key = $store->put($record);
 
-        $this->assertSame('pam/integrity_runs/12/345.json', $key);
+        $this->assertSame('pam/integrity_runs/12/345-i-0abc.json', $key);
 
         $bytes = (string) file_get_contents($this->root . '/' . $key);
         $this->assertSame(IntegrityRunStore::canonicalJson($record), $bytes);
@@ -112,16 +122,32 @@ class IntegrityRunStoreTest extends TestCase
         $this->assertStringNotContainsString("\n", rtrim($bytes, "\n"));
         $this->assertStringStartsWith('{"check_id":12,"files":[{"actual":"bbb","expected":"aaa"', $bytes);
 
-        $found = $store->find(12, 345);
+        $found = $store->find(12, 345, 'i-0abc');
         $this->assertSame(json_decode($bytes, true), $found);
         $this->assertSame('i-0abc', $found['instance_id']);
         $this->assertSame('deploy', $found['trigger']);
         $this->assertSame('failed', $found['result']);
         $this->assertSame('1.4.0', $found['inventory_version']);
-        $this->assertSame('2.0.0', $found['release_version']);
         $this->assertSame('feedface', $found['manifest_sha256']);
         $this->assertMatchesRegularExpression('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/', $found['verified_at']);
         $this->assertSame(VerificationReport::FILE_EXTRA, $found['files'][1]['status']);
+    }
+
+    public function test_the_release_version_is_the_build_version_not_the_manifests(): void
+    {
+        // The local disk created the temp root; tearDown removes it and restores BuildInfo's autodetection.
+        file_put_contents($this->root . '/build-info.txt', implode("\n", [
+            'commit=' . self::BUILD_SHORT . str_repeat('0', 30),
+            'short=' . self::BUILD_SHORT,
+            'date=2026-12-15T10:00:00+00:00',
+            'ref=',
+        ]));
+        BuildInfo::useBasePath($this->root);
+
+        $record = IntegrityRunStore::record($this->instance(), 'deploy', 'passed', $this->report());
+
+        $this->assertSame(BuildInfo::version(), $record['release_version']);
+        $this->assertSame(self::BUILD_SHORT . ' (2026-12-15)', $record['release_version']);
     }
 
     public function test_finding_a_run_that_was_never_stored_returns_null(): void
@@ -129,8 +155,9 @@ class IntegrityRunStoreTest extends TestCase
         $store = $this->store(true);
         $store->put(IntegrityRunStore::record($this->instance(), 'deploy', 'passed', $this->report()));
 
-        $this->assertNull($store->find(12, 346));
-        $this->assertNull($store->find(13, 345));
+        $this->assertNull($store->find(12, 346, 'i-0abc'));
+        $this->assertNull($store->find(13, 345, 'i-0abc'));
+        $this->assertNull($store->find(12, 345, 'i-0def'));
     }
 
     public function test_closed_rows_carry_the_inventory_version_and_manifest_digest(): void
@@ -146,7 +173,7 @@ class IntegrityRunStoreTest extends TestCase
         $row = $this->instance();
 
         $this->assertSame([], $this->store(true)->store($row, 'manual', 'failed', $this->report()));
-        $this->assertNotNull($this->store(true)->find(12, 345));
+        $this->assertNotNull($this->store(true)->find(12, 345, 'i-0abc'));
         $this->assertRowUntouched($row);
         $this->assertSame([], $this->logged);
     }
@@ -182,6 +209,46 @@ class IntegrityRunStoreTest extends TestCase
         );
     }
 
+    public function test_from_config_reads_the_run_report_store_section(): void
+    {
+        $this->configure([
+            'store'            => ['enabled' => true, 'disk' => self::DISK, 'prefix' => 'pam'],
+            'run_report_store' => ['enabled' => true, 'disk' => self::DISK, 'prefix' => 'runs'],
+        ]);
+
+        $key = IntegrityRunStore::fromConfig()->put(IntegrityRunStore::record($this->instance(), 'deploy', 'passed', $this->report()));
+
+        $this->assertSame('runs/integrity_runs/12/345-i-0abc.json', $key);
+    }
+
+    public function test_from_config_falls_back_to_the_shared_store_without_a_run_report_section(): void
+    {
+        $this->configure(['store' => ['enabled' => true, 'disk' => self::DISK, 'prefix' => 'pam']]);
+
+        $key = IntegrityRunStore::fromConfig()->put(IntegrityRunStore::record($this->instance(), 'deploy', 'passed', $this->report()));
+
+        $this->assertSame('pam/integrity_runs/12/345-i-0abc.json', $key);
+    }
+
+    public function test_an_unconfigured_run_report_section_is_not_replaced_by_the_shared_store(): void
+    {
+        $this->configure([
+            'store'            => ['enabled' => true, 'disk' => self::DISK, 'prefix' => 'pam'],
+            'run_report_store' => ['enabled' => false, 'disk' => self::DISK, 'prefix' => 'runs'],
+        ]);
+
+        $this->assertFalse(IntegrityRunStore::fromConfig()->isConfigured());
+
+        try {
+            ImmutableObjectStore::fromConfig(IntegrityRunStore::CONFIG_SECTION)->keys(IntegrityRunStore::DIRECTORY);
+            $this->fail('An unconfigured run report store must throw.');
+        } catch (RuntimeException $e) {
+            $this->assertStringContainsString('Set integrity.run_report_store.enabled to true', $e->getMessage());
+            // The shared store's env variables would point the operator at the wrong section.
+            $this->assertStringNotContainsString('INTEGRITY_STORE_ENABLED', $e->getMessage());
+        }
+    }
+
     public function test_a_non_utf8_file_name_does_not_stop_the_record(): void
     {
         $report = $this->report();
@@ -190,7 +257,15 @@ class IntegrityRunStoreTest extends TestCase
         $store = $this->store(true);
         $store->put(IntegrityRunStore::record($this->instance(), 'deploy', 'failed', $report));
 
-        $this->assertSame("app/Critical/\u{FFFD}\u{FFFD}.php", $store->find(12, 345)['files'][2]['path']);
+        $this->assertSame("app/Critical/\u{FFFD}\u{FFFD}.php", $store->find(12, 345, 'i-0abc')['files'][2]['path']);
+    }
+
+    /**
+     * @param array<string, mixed> $integrity the integrity config sections
+     */
+    private function configure(array $integrity): void
+    {
+        Container::getInstance()->make('config')->items = ['integrity' => $integrity];
     }
 
     private function store(bool $enabled): IntegrityRunStore

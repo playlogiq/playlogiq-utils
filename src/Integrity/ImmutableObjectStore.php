@@ -179,8 +179,8 @@ class ImmutableObjectStore
         if (!$this->isConfigured()) {
             throw new RuntimeException(
                 'The integrity store is not configured (' . $this->describe() . '). Set '
-                . $this->section . '.enabled to true and ' . $this->section . '.disk '
-                . '(INTEGRITY_STORE_ENABLED and INTEGRITY_STORE_DISK for integrity.store).'
+                . $this->section . '.enabled to true and ' . $this->section . '.disk'
+                . ($this->section === self::CONFIG_SECTION ? ' (INTEGRITY_STORE_ENABLED and INTEGRITY_STORE_DISK).' : '.')
             );
         }
 

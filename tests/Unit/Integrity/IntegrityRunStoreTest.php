@@ -13,6 +13,7 @@ use PlaylogiqUtils\Integrity\ImmutableObjectStore;
 use PlaylogiqUtils\Integrity\IntegrityRunStore;
 use PlaylogiqUtils\Integrity\Models\AppIntegrityCheckInstance;
 use PlaylogiqUtils\Integrity\VerificationReport;
+use RuntimeException;
 
 /**
  * The per-run record of every file's expected and actual hash, in the write-once store.
@@ -212,8 +213,14 @@ class IntegrityRunStoreTest extends TestCase
 
         $this->assertFalse(IntegrityRunStore::fromConfig()->isConfigured());
 
-        $this->expectExceptionMessage('Set integrity.run_report_store.enabled to true');
-        ImmutableObjectStore::fromConfig(IntegrityRunStore::CONFIG_SECTION)->keys(IntegrityRunStore::DIRECTORY);
+        try {
+            ImmutableObjectStore::fromConfig(IntegrityRunStore::CONFIG_SECTION)->keys(IntegrityRunStore::DIRECTORY);
+            $this->fail('An unconfigured run report store must throw.');
+        } catch (RuntimeException $e) {
+            $this->assertStringContainsString('Set integrity.run_report_store.enabled to true', $e->getMessage());
+            // The shared store's env variables would point the operator at the wrong section.
+            $this->assertStringNotContainsString('INTEGRITY_STORE_ENABLED', $e->getMessage());
+        }
     }
 
     public function test_a_non_utf8_file_name_does_not_stop_the_record(): void

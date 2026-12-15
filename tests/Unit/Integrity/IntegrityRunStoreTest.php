@@ -13,6 +13,7 @@ use PlaylogiqUtils\Integrity\ImmutableObjectStore;
 use PlaylogiqUtils\Integrity\IntegrityRunStore;
 use PlaylogiqUtils\Integrity\Models\AppIntegrityCheckInstance;
 use PlaylogiqUtils\Integrity\VerificationReport;
+use PlaylogiqUtils\Support\BuildInfo;
 use RuntimeException;
 
 /**
@@ -24,6 +25,8 @@ use RuntimeException;
 class IntegrityRunStoreTest extends TestCase
 {
     private const DISK = 'integrity_store';
+
+    private const BUILD_SHORT = '1a008ece8b';
 
     /** @var string */
     private $root;
@@ -73,6 +76,7 @@ class IntegrityRunStoreTest extends TestCase
 
     protected function tearDown(): void
     {
+        BuildInfo::useBasePath(null);
         Facade::clearResolvedInstances();
         Facade::setFacadeApplication(null);
         Container::setInstance(null);
@@ -119,10 +123,26 @@ class IntegrityRunStoreTest extends TestCase
         $this->assertSame('deploy', $found['trigger']);
         $this->assertSame('failed', $found['result']);
         $this->assertSame('1.4.0', $found['inventory_version']);
-        $this->assertSame('2.0.0', $found['release_version']);
         $this->assertSame('feedface', $found['manifest_sha256']);
         $this->assertMatchesRegularExpression('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/', $found['verified_at']);
         $this->assertSame(VerificationReport::FILE_EXTRA, $found['files'][1]['status']);
+    }
+
+    public function test_the_release_version_is_the_build_version_not_the_manifests(): void
+    {
+        // The local disk created the temp root; tearDown removes it and restores BuildInfo's autodetection.
+        file_put_contents($this->root . '/build-info.txt', implode("\n", [
+            'commit=' . self::BUILD_SHORT . str_repeat('0', 30),
+            'short=' . self::BUILD_SHORT,
+            'date=2026-12-15T10:00:00+00:00',
+            'ref=',
+        ]));
+        BuildInfo::useBasePath($this->root);
+
+        $record = IntegrityRunStore::record($this->instance(), 'deploy', 'passed', $this->report());
+
+        $this->assertSame(BuildInfo::version(), $record['release_version']);
+        $this->assertSame(self::BUILD_SHORT . ' (2026-12-15)', $record['release_version']);
     }
 
     public function test_finding_a_run_that_was_never_stored_returns_null(): void

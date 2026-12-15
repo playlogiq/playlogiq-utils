@@ -6,6 +6,7 @@ namespace PlaylogiqUtils\Integrity;
 
 use Illuminate\Support\Facades\Log;
 use PlaylogiqUtils\Integrity\Models\AppIntegrityCheckInstance;
+use PlaylogiqUtils\Support\BuildInfo;
 use RuntimeException;
 use Throwable;
 
@@ -140,7 +141,8 @@ class IntegrityRunStore
             'result'            => $resultLabel,
             'verified_at'       => gmdate(self::VERIFIED_AT_FORMAT),
             'inventory_version' => $metadata['inventory_version'] ?? null,
-            'release_version'   => $metadata['release_version'] ?? null,
+            // The build version of the running code, not the manifest's release_version.
+            'release_version'   => BuildInfo::version(),
             'manifest_sha256'   => $metadata['manifest_sha256'] ?? null,
             'files'             => $report->fileResults(),
         ];

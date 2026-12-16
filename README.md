@@ -449,6 +449,13 @@ variables (credentials, `JIRA_HOST`, `DRY_RUN=1`, `CHANGELOG_STRICT=1`, ...) are
 documented at the top of the script. It never fails the deploy unless
 `CHANGELOG_STRICT=1`.
 
+The script is a critical component (PQPL-7933): each application's
+`config/critical_components.php` lists `vendor/playlogiq/playlogiq-utils/bin/confluence-changelog`
+(the package file, not the `vendor/bin` proxy Composer generates) along with the
+application's own wrapper, e.g. Backoffice's `scripts/confluence-changelog.sh`. A change
+to the script is therefore a manifest change in every application that updates to it:
+regenerate the manifest there in the same commit as the `composer.lock` bump.
+
 🔑 Crypto: APP_KEY rotation key ring
 
 `PlaylogiqUtils\Crypto` holds the key-ring primitives shared by Betmaker and
@@ -500,8 +507,9 @@ binds its own.
 - Authorisation, controllers, views, the schedule, the PEM keys, the manifest, CI
   and the deploy gate.
 
-The inventory must cover `vendor/playlogiq/playlogiq-utils/src/Integrity`, so a
-change to the checks is a manifest mismatch like any other. The inventory refuses
+The inventory must cover `vendor/playlogiq/playlogiq-utils/src/Integrity` and
+`vendor/playlogiq/playlogiq-utils/bin/confluence-changelog`, so a change to the checks
+or to the changelog the deploy publishes is a manifest mismatch like any other. The inventory refuses
 symlinks, so a Composer `path` repository needs `"options": {"symlink": false}`.
 
 ### Extending

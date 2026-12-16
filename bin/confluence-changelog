@@ -33,6 +33,11 @@
 # A changelog problem never fails the deploy: every error is logged and the script exits
 # 0, unless CHANGELOG_STRICT=1. Which environments run it is decided per CodeBuild project.
 #
+# A critical component (GLI-33 2.3, PQPL-7933): every application's config/critical_components.php
+# lists this file, as vendor/playlogiq/playlogiq-utils/bin/confluence-changelog (not the vendor/bin
+# proxy Composer writes), so any change to it is an integrity-manifest change in each application
+# that updates to it, and needs the manifest regenerated there.
+#
 # Variables (CodeBuild project environment):
 #   CHANGELOG_REPO      required: GitHub repo the commits are read from, owner/name
 #   CONFLUENCE_PAGE     required: the changelog page URL (or a numeric page id)
